@@ -102,8 +102,11 @@ def inventory_menu(items: list[dict] | None = None) -> InlineKeyboardMarkup:
 
 
 def property_menu(info: dict) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text=f"⬆️ Улучшить до ур. {info['level'] + 1} — {info['next_upgrade_price']:,} $".replace(",", " "), callback_data="property:upgrade")],
-        [InlineKeyboardButton(text="💵 Собрать аренду", callback_data="property:collect")],
-        [InlineKeyboardButton(text="⬅️ Главное меню", callback_data="menu")],
-    ])
+    rows = []
+    if info["level"] < 10:
+        rows.append([InlineKeyboardButton(text=f"⬆️ Улучшить до ур. {info['level'] + 1} — {info['next_upgrade_price']:,} $".replace(",", " "), callback_data="property:upgrade")])
+    else:
+        rows.append([InlineKeyboardButton(text="🏆 Максимальный уровень", callback_data="property")])
+    rows.append([InlineKeyboardButton(text="💵 Собрать аренду", callback_data="property:collect")])
+    rows.append([InlineKeyboardButton(text="⬅️ Главное меню", callback_data="menu")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
