@@ -39,6 +39,7 @@ async def init_db() -> None:
             "business": "TEXT NOT NULL DEFAULT ''",
             "business_rate": "INTEGER NOT NULL DEFAULT 0",
             "business_last_collect": "TEXT",
+            "energy_restore_at": "TEXT",
         }
         for name, definition in migrations.items():
             if name not in columns:
@@ -89,29 +90,50 @@ async def get_or_create_player(user) -> dict:
 async def get_player(user_id: int) -> dict | None:
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
+        await db.execute("BEGIN IMMEDIATE")
         cur = await db.execute("SELECT * FROM players WHERE user_id = ?", (user_id,))
         row = await cur.fetchone()
-        return dict(row) if row else None
+        if not row:
+            await db.rollback()
+            return None
+        player = dict(row)
+        restore_at = player.get("energy_restore_at")
+        if restore_at and utc_now() >= datetime.fromisoformat(restore_at):
+            await db.execute(
+                "UPDATE players SET energy = 100, energy_restore_at = NULL WHERE user_id = ?",
+                (user_id,),
+            )
+            player["energy"] = 100
+            player["energy_restore_at"] = None
+        await db.commit()
+        return player
 
 
 async def claim_work(user_id: int) -> tuple[bool, int | str]:
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
+        await db.execute("BEGIN IMMEDIATE")
         cur = await db.execute(
-            "SELECT balance, xp, energy, last_work, profession FROM players WHERE user_id = ?",
+            "SELECT balance, xp, energy, energy_restore_at, profession FROM players WHERE user_id = ?",
             (user_id,),
         )
         player = await cur.fetchone()
         if not player:
+            await db.rollback()
             return False, "Сначала нажми /start."
         now = utc_now()
-        if player["last_work"]:
-            previous = datetime.fromisoformat(player["last_work"])
-            remaining = 3600 - int((now - previous).total_seconds())
-            if remaining > 0:
+        energy = player["energy"]
+        restore_at = player["energy_restore_at"]
+        if energy <= 0 and restore_at:
+            restore_time = datetime.fromisoformat(restore_at)
+            if now < restore_time:
+                remaining = max(1, int((restore_time - now).total_seconds()))
                 minutes, seconds = divmod(remaining, 60)
-                return False, f"Следующая смена через {minutes} мин. {seconds} сек."
-        if player["energy"] < 10:
+                await db.rollback()
+                return False, f"Энергия восстановится через {minutes} мин. {seconds} сек."
+            energy = 100
+        if energy < 10:
+            await db.rollback()
             return False, "Недостаточно энергии: нужно 10 единиц."
         base_rewards = {
             "Безработный": 120,
@@ -121,12 +143,17 @@ async def claim_work(user_id: int) -> tuple[bool, int | str]:
             "Менеджер": 250,
         }
         reward = base_rewards.get(player["profession"], 120)
+        new_energy = energy - 10
         new_xp = player["xp"] + 25
         new_level = 1 + new_xp // 250
+        energy_restore_at = (
+            (now + timedelta(minutes=25)).isoformat(timespec="seconds")
+            if new_energy == 0 else None
+        )
         await db.execute(
             """UPDATE players SET balance = balance + ?, xp = ?, level = ?,
-               energy = energy - 10, last_work = ? WHERE user_id = ?""",
-            (reward, new_xp, new_level, now.isoformat(timespec="seconds"), user_id),
+               energy = ?, energy_restore_at = ? WHERE user_id = ?""",
+            (reward, new_xp, new_level, new_energy, energy_restore_at, user_id),
         )
         await db.commit()
         return True, reward
