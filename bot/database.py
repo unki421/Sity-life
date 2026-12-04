@@ -124,7 +124,15 @@ async def claim_work(user_id: int) -> tuple[bool, int | str]:
         now = utc_now()
         energy = player["energy"]
         restore_at = player["energy_restore_at"]
-        if energy <= 0 and restore_at:
+        if energy <= 0:
+            if not restore_at:
+                restore_at = (now + timedelta(minutes=25)).isoformat(timespec="seconds")
+                await db.execute(
+                    "UPDATE players SET energy_restore_at = ? WHERE user_id = ?",
+                    (restore_at, user_id),
+                )
+                await db.commit()
+                return False, "Энергия восстановится до 100 через 25 минут."
             restore_time = datetime.fromisoformat(restore_at)
             if now < restore_time:
                 remaining = max(1, int((restore_time - now).total_seconds()))
