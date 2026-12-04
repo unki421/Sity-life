@@ -38,14 +38,9 @@ def shop_menu(kind: str) -> InlineKeyboardMarkup:
 
 
 def bank_menu() -> InlineKeyboardMarkup:
-    rows = []
-    for amount in (100, 500, 1000):
-        rows.append([
-            InlineKeyboardButton(text=f"➕ Внести {amount} $", callback_data=f"bank:deposit:{amount}"),
-            InlineKeyboardButton(text=f"➖ Снять {amount} $", callback_data=f"bank:withdraw:{amount}"),
-        ])
-    rows.append([InlineKeyboardButton(text="⬅️ Главное меню", callback_data="menu")])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="⬅️ Главное меню", callback_data="menu")],
+    ])
 
 
 def jobs_menu() -> InlineKeyboardMarkup:
