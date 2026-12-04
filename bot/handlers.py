@@ -64,7 +64,12 @@ async def profile(call: CallbackQuery):
     if not p:
         await call.answer("Сначала отправь /start", show_alert=True)
         return
-    await call.message.edit_text(profile_text(p), reply_markup=back_menu())
+    items = await get_inventory(call.from_user.id)
+    equipped = [item["name"] for item in items if item["equipped"]]
+    text = profile_text(p)
+    if equipped:
+        text += "\n👕 Одежда: <b>" + ", ".join(escape(name) for name in equipped) + "</b>"
+    await call.message.edit_text(text, reply_markup=back_menu())
     await call.answer()
 
 
