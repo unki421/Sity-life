@@ -493,7 +493,6 @@ async def equip_clothing(user_id: int, item_key: str) -> tuple[bool, str]:
         if not item or item[1] <= 0:
             await db.rollback()
             return False, "Этого предмета нет в инвентаре."
-        await db.execute("UPDATE player_inventory SET equipped = 0 WHERE user_id = ?", (user_id,))
         await db.execute("UPDATE player_inventory SET equipped = 1 WHERE user_id = ? AND item_key = ?", (user_id, item_key))
         await db.commit()
         return True, f"Надето: {item[0]}."
@@ -562,6 +561,8 @@ async def get_leaderboard(limit: int = 10) -> list[dict]:
         cur = await db.execute("""
             SELECT p.user_id, p.first_name, p.level, p.balance, p.bank_balance,
                    p.balance + p.bank_balance
+                   + CASE p.apartment WHEN 'Студия' THEN 2000 WHEN 'Квартира' THEN 8000 WHEN 'Пентхаус' THEN 30000 ELSE 0 END
+                   + CASE p.car WHEN 'Велосипед' THEN 1000 WHEN 'Городской автомобиль' THEN 12000 WHEN 'Спорткар' THEN 45000 ELSE 0 END
                    + COALESCE((SELECT SUM(b.base_price * b.level) FROM player_businesses b WHERE b.user_id = p.user_id), 0)
                    AS wealth
             FROM players p ORDER BY wealth DESC, p.level DESC, p.user_id ASC LIMIT ?
