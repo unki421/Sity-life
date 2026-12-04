@@ -3,10 +3,10 @@ from aiogram.filters import CommandStart, Command
 from aiogram.types import Message, CallbackQuery
 from .database import (
     get_or_create_player, get_player, claim_work, claim_daily, buy_item,
-    choose_profession, bank_operation, buy_business, collect_business, get_businesses, upgrade_business,
+    choose_profession, bank_operation, buy_business, collect_business, get_businesses, upgrade_business, transfer_money, get_transfer_history, buy_clothing, get_inventory, equip_clothing, create_market_listing, get_market_listings, buy_market_listing, get_leaderboard, update_profile_field,
 )
 from .keyboards import (
-    main_menu, back_menu, shop_menu, bank_menu, jobs_menu, business_menu,
+    main_menu, back_menu, shop_menu, bank_menu, jobs_menu, business_menu, clothes_menu, inventory_menu,
 )
 
 router = Router()
@@ -18,7 +18,10 @@ def money(value: int) -> str:
 
 def profile_text(p: dict) -> str:
     return (
-        f"👤 <b>{p.get('first_name') or 'Player'}</b>\n\n"
+        f"👤 <b>{p.get('first_name') or 'Player'}</b>\n"
+        + (f"💬 {p.get('status')}\n" if p.get("status") else "")
+        + (f"📝 {p.get('bio')}\n" if p.get("bio") else "")
+        + "\n"
         f"💵 Наличные: <b>{money(p['balance'])}</b>\n"
         f"🏦 В банке: <b>{money(p['bank_balance'])}</b>\n"
         f"⭐ Уровень: <b>{p['level']}</b>\n"
@@ -229,3 +232,126 @@ async def help_callback(call: CallbackQuery):
         reply_markup=back_menu(),
     )
     await call.answer()
+
+
+@router.callback_query(F.data == "clothes")
+async def clothes(call: CallbackQuery):
+    await call.message.edit_text("👕 <b>Магазин одежды</b>\\nПокупай косметические предметы за игровую валюту.", reply_markup=clothes_menu())
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("clothbuy:"))
+async def clothes_buy(call: CallbackQuery):
+    key = call.data.split(":", 1)[1]
+    ok, result = await buy_clothing(call.from_user.id, key)
+    await call.message.edit_text(("✅ " if ok else "❌ ") + result, reply_markup=clothes_menu())
+    await call.answer()
+
+
+@router.callback_query(F.data == "inventory")
+async def inventory(call: CallbackQuery):
+    items = await get_inventory(call.from_user.id)
+    if not items:
+        text = "🎒 <b>Инвентарь пуст</b>\\nЗагляни в магазин одежды."
+    else:
+        lines = ["🎒 <b>Твой инвентарь</b>", ""]
+        for item in items:
+            mark = " (надето)" if item["equipped"] else ""
+            lines.append(f"• {item['name']} ×{item['quantity']}{mark}")
+        text = "\\n".join(lines)
+    await call.message.edit_text(text, reply_markup=inventory_menu(items))
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("equip:"))
+async def inventory_equip(call: CallbackQuery):
+    key = call.data.split(":", 1)[1]
+    ok, result = await equip_clothing(call.from_user.id, key)
+    items = await get_inventory(call.from_user.id)
+    await call.message.edit_text(("✅ " if ok else "❌ ") + result, reply_markup=inventory_menu(items))
+    await call.answer()
+
+
+@router.callback_query(F.data == "market")
+async def market(call: CallbackQuery):
+    listings = await get_market_listings(10)
+    lines = ["🛒 <b>Городской рынок</b>", "", "Последние предложения:"]
+    if listings:
+        for lot in listings:
+            lines.append(f"#{lot['id']} — {lot['name']} ×{lot['quantity']} — {money(lot['price'])} | {lot['seller_name']}")
+    else:
+        lines.append("Пока нет активных лотов.")
+    lines.extend(["", "Команды:", "/sell предмет количество цена — выставить предмет", "/buy номер_лота — купить лот", "/pay @username сумма — перевод"])
+    await call.message.edit_text("\\n".join(lines), reply_markup=back_menu())
+    await call.answer()
+
+
+@router.callback_query(F.data == "leaderboard")
+async def leaderboard(call: CallbackQuery):
+    rows = await get_leaderboard(10)
+    lines = ["🏆 <b>Топ богатейших игроков</b>", ""]
+    for index, row in enumerate(rows, 1):
+        lines.append(f"{index}. {row['first_name']} — {money(row['wealth'])} | ур. {row['level']}")
+    if not rows:
+        lines.append("Пока игроков нет.")
+    await call.message.edit_text("\\n".join(lines), reply_markup=back_menu())
+    await call.answer()
+
+
+@router.message(Command("pay"))
+async def pay_command(message: Message):
+    parts = (message.text or "").split()
+    if len(parts) != 3 or not parts[2].isdigit():
+        await message.answer("Формат: /pay @username сумма (перевод наличных).")
+        return
+    ok, result = await transfer_money(message.from_user.id, parts[1], int(parts[2]))
+    await message.answer(("✅ " if ok else "❌ ") + result)
+
+
+@router.message(Command("sell"))
+async def sell_command(message: Message):
+    parts = (message.text or "").split()
+    if len(parts) != 4 or not parts[2].isdigit() or not parts[3].isdigit():
+        await message.answer("Формат: /sell предмет количество цена\\nПример: /sell hoodie 1 900")
+        return
+    ok, result = await create_market_listing(message.from_user.id, parts[1].lower(), int(parts[2]), int(parts[3]))
+    await message.answer(("✅ " if ok else "❌ ") + result)
+
+
+@router.message(Command("buy"))
+async def market_buy_command(message: Message):
+    parts = (message.text or "").split()
+    if len(parts) != 2 or not parts[1].isdigit():
+        await message.answer("Формат: /buy номер_лота. Номер смотри в разделе «Рынок».")
+        return
+    ok, result = await buy_market_listing(message.from_user.id, int(parts[1]))
+    await message.answer(("✅ " if ok else "❌ ") + result)
+
+
+@router.message(Command("bio"))
+async def bio_command(message: Message):
+    value = (message.text or "").partition(" ")[2]
+    ok, result = await update_profile_field(message.from_user.id, "bio", value)
+    await message.answer(("✅ " if ok else "❌ ") + result)
+
+
+@router.message(Command("status"))
+async def status_command(message: Message):
+    value = (message.text or "").partition(" ")[2]
+    ok, result = await update_profile_field(message.from_user.id, "status", value)
+    await message.answer(("✅ " if ok else "❌ ") + result)
+
+
+@router.message(Command("history"))
+async def history_command(message: Message):
+    rows = await get_transfer_history(message.from_user.id)
+    if not rows:
+        await message.answer("История переводов пока пуста.")
+        return
+    lines = ["📜 <b>Последние переводы</b>"]
+    for row in rows:
+        if row["sender_id"] == message.from_user.id:
+            lines.append(f"Исходящий → {row['receiver_name']}: {money(row['amount'])}")
+        else:
+            lines.append(f"Входящий ← {row['sender_name']}: {money(row['amount'])}")
+    await message.answer("\\n".join(lines))
