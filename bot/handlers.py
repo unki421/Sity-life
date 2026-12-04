@@ -3,11 +3,11 @@ from aiogram.filters import CommandStart, Command
 from aiogram.types import Message, CallbackQuery
 from html import escape
 from .database import (
-    get_or_create_player, get_player, claim_work, claim_daily, buy_item,
+    get_or_create_player, get_player, claim_work, claim_daily, buy_item, get_property_info, upgrade_property, collect_property_rent,
     choose_profession, bank_operation, buy_business, collect_business, get_businesses, upgrade_business, transfer_money, get_transfer_history, buy_clothing, get_inventory, equip_clothing, create_market_listing, get_market_listings, buy_market_listing, get_leaderboard, update_profile_field,
 )
 from .keyboards import (
-    main_menu, back_menu, shop_menu, bank_menu, jobs_menu, business_menu, clothes_menu, inventory_menu,
+    main_menu, back_menu, shop_menu, bank_menu, jobs_menu, business_menu, clothes_menu, inventory_menu, property_menu,
 )
 
 router = Router()
@@ -38,6 +38,7 @@ def profile_text(p: dict) -> str:
 @router.message(CommandStart())
 async def start(message: Message):
     await get_or_create_player(message.from_user)
+    p = await get_player(message.from_user.id)
     await message.answer(
         "🏙 <b>CITY LIFE</b>\nДобро пожаловать в виртуальный город!\n\n"
         "Работай, развивай профессию, копи деньги в банке и открывай собственный бизнес.\n\n"
@@ -49,12 +50,13 @@ async def start(message: Message):
 @router.message(Command("menu"))
 async def menu_command(message: Message):
     await get_or_create_player(message.from_user)
-    await message.answer("🏙 <b>Главное меню</b>", reply_markup=main_menu())
+    await message.answer("🏙 <b>Главное меню</b>", reply_markup=main_menu(bool(p and p['apartment'] != 'Комната')))
 
 
 @router.callback_query(F.data == "menu")
 async def menu_callback(call: CallbackQuery):
-    await call.message.edit_text("🏙 <b>CITY LIFE</b>\nВыбери действие:", reply_markup=main_menu())
+    p = await get_player(call.from_user.id)
+    await call.message.edit_text("🏙 <b>CITY LIFE</b>\nВыбери действие:", reply_markup=main_menu(bool(p and p["apartment"] != "Комната")))
     await call.answer()
 
 
@@ -214,7 +216,52 @@ async def buy(call: CallbackQuery):
     ok, result = await buy_item(call.from_user.id, item, int(raw_price), field)
     p = await get_player(call.from_user.id)
     suffix = f"\n\nТекущий баланс: <b>{money(p['balance'])}</b>" if p else ""
-    await call.message.edit_text(("✅ " if ok else "❌ ") + result + suffix, reply_markup=back_menu())
+    if ok and field == "apartment":
+        info = await get_property_info(call.from_user.id)
+        text = ("✅ " if ok else "❌ ") + result + suffix + "\n\nТеперь у тебя есть собственная недвижимость!"
+        await call.message.edit_text(text, reply_markup=property_menu(info) if info else back_menu())
+    else:
+        await call.message.edit_text(("✅ " if ok else "❌ ") + result + suffix, reply_markup=back_menu())
+    await call.answer()
+
+
+@router.callback_query(F.data == "property")
+async def property_screen(call: CallbackQuery):
+    info = await get_property_info(call.from_user.id)
+    if not info:
+        await call.answer("Сначала купи недвижимость.", show_alert=True)
+        return
+    text = (
+        f"🏠 <b>Твоя недвижимость: {info['name']}</b>\n\n"
+        f"⭐ Уровень: <b>{info['level']}/10</b>\n"
+        f"💵 Аренда: <b>{money(info['hourly_rent'])}/час</b>\n"
+        f"🏦 Накопленная аренда: <b>{money(info['pending_rent'])}</b>\n"
+        f"⬆️ Следующее улучшение: <b>{money(info['next_upgrade_price'])}</b>\n\n"
+        "Улучшай недвижимость, чтобы повышать доход. Аренда копится максимум за 24 часа."
+    )
+    await call.message.edit_text(text, reply_markup=property_menu(info))
+    await call.answer()
+
+
+@router.callback_query(F.data == "property:upgrade")
+async def property_upgrade_callback(call: CallbackQuery):
+    ok, result = await upgrade_property(call.from_user.id)
+    info = await get_property_info(call.from_user.id)
+    text = ("✅ " if ok else "❌ ") + result
+    if info:
+        text += f"\n\n🏠 {info['name']} — уровень {info['level']}/10\n💵 Аренда: {money(info['hourly_rent'])}/час"
+    await call.message.edit_text(text, reply_markup=property_menu(info) if info else back_menu())
+    await call.answer()
+
+
+@router.callback_query(F.data == "property:collect")
+async def property_collect_callback(call: CallbackQuery):
+    ok, result = await collect_property_rent(call.from_user.id)
+    info = await get_property_info(call.from_user.id)
+    text = f"💵 Получено арендной платы: <b>{money(result)}</b>" if ok else f"🏠 {result}"
+    if info:
+        text += f"\n\nНакоплено сейчас: {money(info['pending_rent'])}"
+    await call.message.edit_text(text, reply_markup=property_menu(info) if info else back_menu())
     await call.answer()
 
 
@@ -393,5 +440,5 @@ async def bank_text_command(message: Message):
         return
     ok, result = await bank_operation(message.from_user.id, action, amount)
     p = await get_player(message.from_user.id)
-    suffix = (f"\\n\\n💵 Наличные: <b>{money(p['balance'])}</b>" + f"\\n🏦 В банке: <b>{money(p['bank_balance'])}</b>") if p else ""
+    suffix = (f"\n\n💵 Наличные: <b>{money(p['balance'])}</b>" + f"\n🏦 В банке: <b>{money(p['bank_balance'])}</b>") if p else ""
     await message.answer(("✅ " if ok else "❌ ") + result + suffix)
