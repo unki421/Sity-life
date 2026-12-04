@@ -1,5 +1,5 @@
 import aiosqlite
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from .config import DB_PATH
 
 
@@ -43,6 +43,30 @@ async def init_db() -> None:
         for name, definition in migrations.items():
             if name not in columns:
                 await db.execute(f"ALTER TABLE players ADD COLUMN {name} {definition}")
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS player_businesses (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                business_key TEXT NOT NULL,
+                name TEXT NOT NULL,
+                level INTEGER NOT NULL DEFAULT 1,
+                base_price INTEGER NOT NULL,
+                base_rate INTEGER NOT NULL,
+                last_collect TEXT NOT NULL,
+                UNIQUE(user_id, business_key),
+                FOREIGN KEY(user_id) REFERENCES players(user_id)
+            )
+        """)
+        cur = await db.execute("SELECT user_id, business, business_last_collect FROM players WHERE business != ''")
+        for uid, legacy_name, last in await cur.fetchall():
+            legacy = {"Кофейня": ("coffee", 5000, 30), "Магазин": ("shop", 15000, 100), "Завод": ("factory", 50000, 300)}.get(legacy_name)
+            if legacy:
+                key, price, rate = legacy
+                await db.execute("""
+                    INSERT OR IGNORE INTO player_businesses
+                    (user_id, business_key, name, level, base_price, base_rate, last_collect)
+                    VALUES (?, ?, ?, 1, ?, ?, ?)
+                """, (uid, key, legacy_name, price, rate, last or utc_now().isoformat(timespec="seconds")))
         await db.commit()
 
 
@@ -204,59 +228,93 @@ async def bank_operation(user_id: int, action: str, amount: int) -> tuple[bool, 
         return True, message.replace(",", " ")
 
 
-async def buy_business(user_id: int, name: str, price: int, hourly_rate: int) -> tuple[bool, str]:
-    catalog = {"Кофейня": (5000, 30), "Магазин": (15000, 100), "Завод": (50000, 300)}
-    if catalog.get(name) != (price, hourly_rate):
+BUSINESS_CATALOG = {
+    "coffee": ("Кофейня", 5000, 30),
+    "shop": ("Магазин", 15000, 100),
+    "factory": ("Завод", 50000, 300),
+}
+
+
+async def get_businesses(user_id: int) -> list[dict]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute("SELECT * FROM player_businesses WHERE user_id = ? ORDER BY id", (user_id,))
+        return [dict(row) for row in await cur.fetchall()]
+
+
+async def buy_business(user_id: int, key: str) -> tuple[bool, str]:
+    item = BUSINESS_CATALOG.get(key)
+    if not item:
         return False, "Неизвестный бизнес."
+    name, price, rate = item
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute("BEGIN IMMEDIATE")
-        cur = await db.execute("SELECT balance, business FROM players WHERE user_id = ?", (user_id,))
+        cur = await db.execute("SELECT balance FROM players WHERE user_id = ?", (user_id,))
         player = await cur.fetchone()
         if not player:
             await db.rollback()
             return False, "Сначала нажми /start."
-        if player[1]:
+        cur = await db.execute("SELECT 1 FROM player_businesses WHERE user_id = ? AND business_key = ?", (user_id, key))
+        if await cur.fetchone():
             await db.rollback()
-            return False, "У тебя уже есть бизнес. Сначала развивай его."
+            return False, "У тебя уже есть это предприятие. Его можно улучшать."
         if player[0] < price:
             await db.rollback()
             return False, "Недостаточно средств."
         now = utc_now().isoformat(timespec="seconds")
-        await db.execute(
-            """UPDATE players SET balance = balance - ?, business = ?, business_rate = ?,
-               business_last_collect = ? WHERE user_id = ?""",
-            (price, name, hourly_rate, now, user_id),
-        )
+        await db.execute("UPDATE players SET balance = balance - ? WHERE user_id = ?", (price, user_id))
+        await db.execute("""
+            INSERT INTO player_businesses (user_id, business_key, name, level, base_price, base_rate, last_collect)
+            VALUES (?, ?, ?, 1, ?, ?, ?)
+        """, (user_id, key, name, price, rate, now))
         await db.commit()
-        return True, f"Ты открыл бизнес «{name}»! Доход: {hourly_rate} $ в час."
+        return True, f"Открыто предприятие «{name}»! Базовый доход: {rate} $/ч."
+
+
+async def upgrade_business(user_id: int, key: str) -> tuple[bool, str]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("BEGIN IMMEDIATE")
+        cur = await db.execute("SELECT level, base_price, name FROM player_businesses WHERE user_id = ? AND business_key = ?", (user_id, key))
+        business = await cur.fetchone()
+        if not business:
+            await db.rollback()
+            return False, "Сначала купи это предприятие."
+        level, base_price, name = business
+        price = base_price * level
+        cur = await db.execute("SELECT balance FROM players WHERE user_id = ?", (user_id,))
+        player = await cur.fetchone()
+        if not player or player[0] < price:
+            await db.rollback()
+            return False, f"Для улучшения нужно {price:,} $.".replace(",", " ")
+        await db.execute("UPDATE players SET balance = balance - ? WHERE user_id = ?", (price, user_id))
+        await db.execute("UPDATE player_businesses SET level = level + 1 WHERE user_id = ? AND business_key = ?", (user_id, key))
+        await db.commit()
+        return True, f"«{name}» улучшен до {level + 1} уровня!"
 
 
 async def collect_business(user_id: int) -> tuple[bool, int | str]:
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute("BEGIN IMMEDIATE")
-        cur = await db.execute(
-            "SELECT business, business_rate, business_last_collect FROM players WHERE user_id = ?",
-            (user_id,),
-        )
-        player = await cur.fetchone()
-        if not player:
-            await db.rollback()
-            return False, "Сначала нажми /start."
-        name, rate, last = player
-        if not name or not last or rate <= 0:
+        cur = await db.execute("SELECT business_key, name, level, base_rate, last_collect FROM player_businesses WHERE user_id = ?", (user_id,))
+        businesses = await cur.fetchall()
+        if not businesses:
             await db.rollback()
             return False, "У тебя пока нет бизнеса."
         now = utc_now()
-        elapsed = max(0, int((now - datetime.fromisoformat(last)).total_seconds()))
-        hours = min(24, elapsed // 3600)
-        if hours < 1:
+        total = 0
+        for key, name, level, base_rate, last in businesses:
+            elapsed = max(0, int((now - datetime.fromisoformat(last)).total_seconds()))
+            hours = min(24, elapsed // 3600)
+            if hours < 1:
+                continue
+            gross_rate = int(base_rate * (1 + (level - 1) * 0.5))
+            upkeep_rate = max(1, int(gross_rate * 0.10))
+            total += max(0, gross_rate - upkeep_rate) * hours
+            new_last = (datetime.fromisoformat(last) + timedelta(hours=hours)).isoformat(timespec="seconds")
+            await db.execute("UPDATE player_businesses SET last_collect = ? WHERE user_id = ? AND business_key = ?", (new_last, user_id, key))
+        if total <= 0:
             await db.rollback()
-            return False, "Доход накопится минимум через час."
-        reward = hours * rate
-        # Reset to now: uncollected income is capped at 24 hours.
-        await db.execute(
-            "UPDATE players SET balance = balance + ?, business_last_collect = ? WHERE user_id = ?",
-            (reward, now.isoformat(timespec="seconds"), user_id),
-        )
+            return False, "Доход ещё копится. Сбор доступен после полного часа работы."
+        await db.execute("UPDATE players SET balance = balance + ? WHERE user_id = ?", (total, user_id))
         await db.commit()
-        return True, reward
+        return True, total
