@@ -627,7 +627,7 @@ async def get_property_info(user_id: int) -> dict | None:
 async def upgrade_property(user_id: int) -> tuple[bool, str]:
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute("BEGIN IMMEDIATE")
-        cur = await db.execute("SELECT balance, apartment, apartment_level FROM players WHERE user_id = ?", (user_id,))
+        cur = await db.execute("SELECT balance, apartment, apartment_level, apartment_last_collect FROM players WHERE user_id = ?", (user_id,))
         p = await cur.fetchone()
         if not p or p[1] == "Комната":
             await db.rollback()
@@ -644,9 +644,19 @@ async def upgrade_property(user_id: int) -> tuple[bool, str]:
         if p[0] < price:
             await db.rollback()
             return False, f"Для улучшения нужно {price:,} $.".replace(",", " ")
-        await db.execute("UPDATE players SET balance = balance - ?, apartment_level = apartment_level + 1 WHERE user_id = ?", (price, user_id))
+        last = p[3] or utc_now().isoformat(timespec="seconds")
+        now = utc_now()
+        elapsed = max(0, int((now - datetime.fromisoformat(last)).total_seconds()))
+        hours = min(24, elapsed // 3600)
+        old_hourly = int(catalog["rent"] * (1 + (level - 1) * 0.25))
+        pending = old_hourly * hours
+        new_last = (datetime.fromisoformat(last) + timedelta(hours=hours)).isoformat(timespec="seconds")
+        await db.execute(
+            "UPDATE players SET balance = balance - ? + ?, apartment_level = apartment_level + 1, apartment_last_collect = ? WHERE user_id = ?",
+            (price, pending, new_last, user_id),
+        )
         await db.commit()
-        return True, f"Недвижимость улучшена до {level + 1} уровня."
+        return True, f"Недвижимость улучшена до {level + 1} уровня. Начислена накопленная аренда: {pending:,} $.".replace(",", " ")
 
 
 async def collect_property_rent(user_id: int) -> tuple[bool, int | str]:
