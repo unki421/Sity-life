@@ -3,8 +3,8 @@ from datetime import datetime, timezone
 from .config import DB_PATH
 
 
-def utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 async def init_db() -> None:
@@ -15,6 +15,7 @@ async def init_db() -> None:
                 username TEXT NOT NULL DEFAULT '',
                 first_name TEXT NOT NULL DEFAULT 'Player',
                 balance INTEGER NOT NULL DEFAULT 500,
+                bank_balance INTEGER NOT NULL DEFAULT 0,
                 level INTEGER NOT NULL DEFAULT 1,
                 xp INTEGER NOT NULL DEFAULT 0,
                 energy INTEGER NOT NULL DEFAULT 100,
@@ -22,9 +23,26 @@ async def init_db() -> None:
                 last_daily TEXT,
                 apartment TEXT NOT NULL DEFAULT 'Комната',
                 car TEXT NOT NULL DEFAULT 'Нет автомобиля',
+                profession TEXT NOT NULL DEFAULT 'Безработный',
+                business TEXT NOT NULL DEFAULT '',
+                business_rate INTEGER NOT NULL DEFAULT 0,
+                business_last_collect TEXT,
                 created_at TEXT NOT NULL
             )
         """)
+        # Safe migrations for databases created by earlier versions.
+        cur = await db.execute("PRAGMA table_info(players)")
+        columns = {row[1] for row in await cur.fetchall()}
+        migrations = {
+            "bank_balance": "INTEGER NOT NULL DEFAULT 0",
+            "profession": "TEXT NOT NULL DEFAULT 'Безработный'",
+            "business": "TEXT NOT NULL DEFAULT ''",
+            "business_rate": "INTEGER NOT NULL DEFAULT 0",
+            "business_last_collect": "TEXT",
+        }
+        for name, definition in migrations.items():
+            if name not in columns:
+                await db.execute(f"ALTER TABLE players ADD COLUMN {name} {definition}")
         await db.commit()
 
 
@@ -33,7 +51,7 @@ async def get_or_create_player(user) -> dict:
         db.row_factory = aiosqlite.Row
         await db.execute(
             "INSERT OR IGNORE INTO players (user_id, username, first_name, created_at) VALUES (?, ?, ?, ?)",
-            (user.id, user.username or "", user.first_name or "Player", utc_now()),
+            (user.id, user.username or "", user.first_name or "Player", utc_now().isoformat(timespec="seconds")),
         )
         await db.execute(
             "UPDATE players SET username = ?, first_name = ? WHERE user_id = ?",
@@ -41,8 +59,7 @@ async def get_or_create_player(user) -> dict:
         )
         await db.commit()
         cur = await db.execute("SELECT * FROM players WHERE user_id = ?", (user.id,))
-        row = await cur.fetchone()
-        return dict(row)
+        return dict(await cur.fetchone())
 
 
 async def get_player(user_id: int) -> dict | None:
@@ -56,24 +73,35 @@ async def get_player(user_id: int) -> dict | None:
 async def claim_work(user_id: int) -> tuple[bool, int | str]:
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
-        cur = await db.execute("SELECT balance, xp, energy, last_work FROM players WHERE user_id = ?", (user_id,))
+        cur = await db.execute(
+            "SELECT balance, xp, energy, last_work, profession FROM players WHERE user_id = ?",
+            (user_id,),
+        )
         player = await cur.fetchone()
         if not player:
             return False, "Сначала нажми /start."
-        now = datetime.now(timezone.utc)
+        now = utc_now()
         if player["last_work"]:
             previous = datetime.fromisoformat(player["last_work"])
             remaining = 3600 - int((now - previous).total_seconds())
             if remaining > 0:
                 minutes, seconds = divmod(remaining, 60)
-                return False, f"Работа будет доступна через {minutes} мин. {seconds} сек."
+                return False, f"Следующая смена через {minutes} мин. {seconds} сек."
         if player["energy"] < 10:
-            return False, "Недостаточно энергии. Она постепенно восстановится позже."
-        reward = 120
+            return False, "Недостаточно энергии: нужно 10 единиц."
+        base_rewards = {
+            "Безработный": 120,
+            "Курьер": 150,
+            "Продавец": 175,
+            "Программист": 230,
+            "Менеджер": 250,
+        }
+        reward = base_rewards.get(player["profession"], 120)
         new_xp = player["xp"] + 25
         new_level = 1 + new_xp // 250
         await db.execute(
-            "UPDATE players SET balance = balance + ?, xp = ?, level = ?, energy = energy - 10, last_work = ? WHERE user_id = ?",
+            """UPDATE players SET balance = balance + ?, xp = ?, level = ?,
+               energy = energy - 10, last_work = ? WHERE user_id = ?""",
             (reward, new_xp, new_level, now.isoformat(timespec="seconds"), user_id),
         )
         await db.commit()
@@ -87,14 +115,12 @@ async def claim_daily(user_id: int) -> tuple[bool, int | str]:
         player = await cur.fetchone()
         if not player:
             return False, "Сначала нажми /start."
-        now = datetime.now(timezone.utc)
+        now = utc_now()
         if player["last_daily"]:
-            previous = datetime.fromisoformat(player["last_daily"])
-            remaining = 86400 - int((now - previous).total_seconds())
+            remaining = 86400 - int((now - datetime.fromisoformat(player["last_daily"])).total_seconds())
             if remaining > 0:
                 hours, rem = divmod(remaining, 3600)
-                minutes = rem // 60
-                return False, f"Следующая награда будет доступна через {hours} ч. {minutes} мин."
+                return False, f"Новая награда через {hours} ч. {rem // 60} мин."
         reward = 300
         await db.execute(
             "UPDATE players SET balance = balance + ?, last_daily = ? WHERE user_id = ?",
@@ -105,24 +131,132 @@ async def claim_daily(user_id: int) -> tuple[bool, int | str]:
 
 
 async def buy_item(user_id: int, item: str, price: int, field: str) -> tuple[bool, str]:
-    allowed = {"apartment", "car"}
-    if field not in allowed:
+    if field not in {"apartment", "car"} or price <= 0:
         return False, "Неизвестный товар."
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
+        await db.execute("BEGIN IMMEDIATE")
         cur = await db.execute(f"SELECT balance, {field} FROM players WHERE user_id = ?", (user_id,))
         player = await cur.fetchone()
         if not player:
+            await db.rollback()
             return False, "Сначала нажми /start."
         if player["balance"] < price:
+            await db.rollback()
             return False, "Недостаточно средств."
-        if field == "apartment" and player[field] == item:
-            return False, "У тебя уже есть это жильё."
-        if field == "car" and player[field] == item:
-            return False, "У тебя уже есть этот автомобиль."
+        if player[field] == item:
+            await db.rollback()
+            return False, "У тебя уже есть этот предмет."
         await db.execute(
             f"UPDATE players SET balance = balance - ?, {field} = ? WHERE user_id = ?",
             (price, item, user_id),
         )
         await db.commit()
         return True, f"Покупка завершена: {item}."
+
+
+async def choose_profession(user_id: int, profession: str) -> tuple[bool, str]:
+    rewards = {"Курьер", "Продавец", "Программист", "Менеджер"}
+    if profession not in rewards:
+        return False, "Такой профессии нет."
+    async with aiosqlite.connect(DB_PATH) as db:
+        cur = await db.execute("SELECT profession FROM players WHERE user_id = ?", (user_id,))
+        player = await cur.fetchone()
+        if not player:
+            return False, "Сначала нажми /start."
+        if player[0] == profession:
+            return False, "Эта профессия уже выбрана."
+        await db.execute("UPDATE players SET profession = ? WHERE user_id = ?", (profession, user_id))
+        await db.commit()
+        return True, f"Теперь твоя профессия — {profession}. Зарплата за смену будет выше."
+
+
+async def bank_operation(user_id: int, action: str, amount: int) -> tuple[bool, str]:
+    if action not in {"deposit", "withdraw"} or amount not in {100, 500, 1000}:
+        return False, "Недопустимая банковская операция."
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("BEGIN IMMEDIATE")
+        cur = await db.execute("SELECT balance, bank_balance FROM players WHERE user_id = ?", (user_id,))
+        player = await cur.fetchone()
+        if not player:
+            await db.rollback()
+            return False, "Сначала нажми /start."
+        cash, bank = player
+        if action == "deposit":
+            if cash < amount:
+                await db.rollback()
+                return False, "На руках недостаточно денег."
+            await db.execute(
+                "UPDATE players SET balance = balance - ?, bank_balance = bank_balance + ? WHERE user_id = ?",
+                (amount, amount, user_id),
+            )
+            message = f"Внесено в банк: {amount:,} $."
+        else:
+            if bank < amount:
+                await db.rollback()
+                return False, "На банковском счёте недостаточно денег."
+            await db.execute(
+                "UPDATE players SET balance = balance + ?, bank_balance = bank_balance - ? WHERE user_id = ?",
+                (amount, amount, user_id),
+            )
+            message = f"Снято со счёта: {amount:,} $."
+        await db.commit()
+        return True, message.replace(",", " ")
+
+
+async def buy_business(user_id: int, name: str, price: int, hourly_rate: int) -> tuple[bool, str]:
+    catalog = {"Кофейня": (5000, 30), "Магазин": (15000, 100), "Завод": (50000, 300)}
+    if catalog.get(name) != (price, hourly_rate):
+        return False, "Неизвестный бизнес."
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("BEGIN IMMEDIATE")
+        cur = await db.execute("SELECT balance, business FROM players WHERE user_id = ?", (user_id,))
+        player = await cur.fetchone()
+        if not player:
+            await db.rollback()
+            return False, "Сначала нажми /start."
+        if player[1]:
+            await db.rollback()
+            return False, "У тебя уже есть бизнес. Сначала развивай его."
+        if player[0] < price:
+            await db.rollback()
+            return False, "Недостаточно средств."
+        now = utc_now().isoformat(timespec="seconds")
+        await db.execute(
+            """UPDATE players SET balance = balance - ?, business = ?, business_rate = ?,
+               business_last_collect = ? WHERE user_id = ?""",
+            (price, name, hourly_rate, now, user_id),
+        )
+        await db.commit()
+        return True, f"Ты открыл бизнес «{name}»! Доход: {hourly_rate} $ в час."
+
+
+async def collect_business(user_id: int) -> tuple[bool, int | str]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("BEGIN IMMEDIATE")
+        cur = await db.execute(
+            "SELECT business, business_rate, business_last_collect FROM players WHERE user_id = ?",
+            (user_id,),
+        )
+        player = await cur.fetchone()
+        if not player:
+            await db.rollback()
+            return False, "Сначала нажми /start."
+        name, rate, last = player
+        if not name or not last or rate <= 0:
+            await db.rollback()
+            return False, "У тебя пока нет бизнеса."
+        now = utc_now()
+        elapsed = max(0, int((now - datetime.fromisoformat(last)).total_seconds()))
+        hours = min(24, elapsed // 3600)
+        if hours < 1:
+            await db.rollback()
+            return False, "Доход накопится минимум через час."
+        reward = hours * rate
+        # Reset to now: uncollected income is capped at 24 hours.
+        await db.execute(
+            "UPDATE players SET balance = balance + ?, business_last_collect = ? WHERE user_id = ?",
+            (reward, now.isoformat(timespec="seconds"), user_id),
+        )
+        await db.commit()
+        return True, reward
