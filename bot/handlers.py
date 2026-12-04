@@ -71,13 +71,13 @@ async def work(call: CallbackQuery):
         p = await get_player(call.from_user.id)
         energy = p["energy"] if p else 0
         text = (
-            f"💼 Смена завершена!\\n\\nПолучено: <b>{money(result)}</b>\\n"
-            f"⭐ Опыт: +25\\n⚡ Энергия: {energy}/100"
+            f"💼 Смена завершена!\n\nПолучено: <b>{money(result)}</b>\n"
+            f"⭐ Опыт: +25\n⚡ Энергия: {energy}/100"
         )
         if energy == 0:
-            text += "\\n\\n⏳ Энергия полностью восстановится через 25 минут."
+            text += "\n\n⏳ Энергия полностью восстановится через 25 минут."
     else:
-        text = f"💼 <b>Работа</b>\\n\\n{result}"
+        text = f"💼 <b>Работа</b>\n\n{result}"
     await call.message.edit_text(text, reply_markup=back_menu())
     await call.answer()
 
