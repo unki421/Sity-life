@@ -43,14 +43,15 @@ async def start(message: Message):
         "🏙 <b>CITY LIFE</b>\nДобро пожаловать в виртуальный город!\n\n"
         "Работай, развивай профессию, копи деньги в банке и открывай собственный бизнес.\n\n"
         "Выбери действие:",
-        reply_markup=main_menu(),
+        reply_markup=main_menu(bool(p and p['apartment'] != 'Комната')),
     )
 
 
 @router.message(Command("menu"))
 async def menu_command(message: Message):
     await get_or_create_player(message.from_user)
-    await message.answer("🏙 <b>Главное меню</b>", reply_markup=main_menu(bool(p and p['apartment'] != 'Комната')))
+    p = await get_player(message.from_user.id)
+    await message.answer("🏙 <b>Главное меню</b>", reply_markup=main_menu(bool(p and p["apartment"] != "Комната")))
 
 
 @router.callback_query(F.data == "menu")
