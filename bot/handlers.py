@@ -3,7 +3,7 @@ from aiogram.filters import CommandStart, Command
 from aiogram.types import Message, CallbackQuery
 from .database import (
     get_or_create_player, get_player, claim_work, claim_daily, buy_item,
-    choose_profession, bank_operation, buy_business, collect_business,
+    choose_profession, bank_operation, buy_business, collect_business, get_businesses, upgrade_business,
 )
 from .keyboards import (
     main_menu, back_menu, shop_menu, bank_menu, jobs_menu, business_menu,
@@ -131,41 +131,50 @@ async def job_select(call: CallbackQuery):
 
 @router.callback_query(F.data == "business")
 async def business(call: CallbackQuery):
-    p = await get_player(call.from_user.id)
-    if not p:
+    if not await get_player(call.from_user.id):
         await call.answer("Сначала отправь /start", show_alert=True)
         return
-    if p["business"]:
-        last = p["business_last_collect"] or "—"
-        text = (
-            f"🏢 <b>Твой бизнес: {p['business']}</b>\n\n"
-            f"Доход: <b>{money(p['business_rate'])} в час</b>\n"
-            f"Последний сбор: <code>{last}</code>\n\n"
-            "Доход копится до 24 часов. Нажми «Собрать доход»."
-        )
+    owned = await get_businesses(call.from_user.id)
+    if owned:
+        lines = ["🏢 <b>Твои предприятия</b>", ""]
+        for item in owned:
+            gross = int(item["base_rate"] * (1 + (item["level"] - 1) * 0.5))
+            upkeep = max(1, int(gross * 0.10))
+            lines.append(
+                f"• <b>{item['name']}</b> — уровень {item['level']}\\n"
+                f"  Доход: {money(gross)}/ч\\n"
+                f"  Содержание: {money(upkeep)}/ч\\n"
+                f"  Чистый доход: {money(gross - upkeep)}/ч"
+            )
+        lines.extend(["", "Сбор после полного часа, накопление максимум 24 часа."])
+        text = "\\n".join(lines)
     else:
-        text = (
-            "🏢 <b>Покупка бизнеса</b>\n\n"
-            "Бизнес приносит виртуальный доход каждый час. Доход можно накопить максимум за 24 часа.\n"
-            "Одновременно можно владеть одним предприятием."
-        )
-    await call.message.edit_text(text, reply_markup=business_menu())
+        text = "🏢 <b>Бизнес</b>\\n\\nПокупай несколько предприятий и развивай каждое отдельно."
+    await call.message.edit_text(text, reply_markup=business_menu(owned))
     await call.answer()
 
 
 @router.callback_query(F.data.startswith("bizbuy:"))
 async def business_buy(call: CallbackQuery):
-    _, name, raw_price, raw_rate = call.data.split(":")
-    ok, result = await buy_business(call.from_user.id, name, int(raw_price), int(raw_rate))
-    await call.message.edit_text(("✅ " if ok else "❌ ") + result, reply_markup=back_menu())
+    key = call.data.split(":", 1)[1]
+    ok, result = await buy_business(call.from_user.id, key)
+    await call.message.edit_text(("✅ " if ok else "❌ ") + result, reply_markup=business_menu(await get_businesses(call.from_user.id)))
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("bizupgrade:"))
+async def business_upgrade(call: CallbackQuery):
+    key = call.data.split(":", 1)[1]
+    ok, result = await upgrade_business(call.from_user.id, key)
+    await call.message.edit_text(("✅ " if ok else "❌ ") + result, reply_markup=business_menu(await get_businesses(call.from_user.id)))
     await call.answer()
 
 
 @router.callback_query(F.data == "bizcollect")
 async def business_collect(call: CallbackQuery):
     ok, result = await collect_business(call.from_user.id)
-    text = f"💵 Собрано: <b>{money(result)}</b>" if ok else f"🏢 {result}"
-    await call.message.edit_text(text, reply_markup=back_menu())
+    text = f"💵 Собран чистый доход: <b>{money(result)}</b>" if ok else f"🏢 {result}"
+    await call.message.edit_text(text, reply_markup=business_menu(await get_businesses(call.from_user.id)))
     await call.answer()
 
 
