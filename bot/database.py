@@ -263,8 +263,8 @@ async def choose_profession(user_id: int, profession: str) -> tuple[bool, str]:
 
 
 async def bank_operation(user_id: int, action: str, amount: int) -> tuple[bool, str]:
-    if action not in {"deposit", "withdraw"} or amount not in {100, 500, 1000}:
-        return False, "Недопустимая банковская операция."
+    if action not in {"deposit", "withdraw"} or not isinstance(amount, int) or amount <= 0 or amount > 1000000000:
+        return False, "Укажи корректную банковскую операцию и сумму от 1 до 1 000 000 000 $."
     async with aiosqlite.connect(DB_PATH) as db:
         await db.execute("BEGIN IMMEDIATE")
         cur = await db.execute("SELECT balance, bank_balance FROM players WHERE user_id = ?", (user_id,))
