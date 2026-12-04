@@ -27,12 +27,12 @@ jobs:
         with:
           python-version: "3.12"
 
-      # SQLite сохраняется между запусками Actions через cache.
+      # Восстанавливаем последнюю сохранённую SQLite-базу предыдущего запуска.
       - name: Restore game database
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: citylife.db
-          key: city-life-db-${{ github.run_id }}
+          key: city-life-db-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             city-life-db-
 
@@ -41,9 +41,28 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: Check restored database
+        id: db_check
+        shell: bash
+        run: |
+          if [ -f citylife.db ]; then
+            python - <<'PY'
+          import sqlite3
+          db = sqlite3.connect("citylife.db")
+          result = db.execute("PRAGMA integrity_check").fetchone()[0]
+          db.close()
+          if result != "ok":
+              raise SystemExit(f"SQLite integrity check failed: {result}")
+          print("Previous game database is valid and will be reused.")
+          PY
+          else
+            echo "No previous database cache found. A new database will be created."
+          fi
+
       - name: Run bot with automatic restarts
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          DB_PATH: citylife.db
           PYTHONUNBUFFERED: "1"
         shell: bash
         run: |
@@ -67,3 +86,26 @@ jobs:
           done
 
           echo "All 3 bot sessions have finished."
+
+      # Сохраняем состояние после завершения всех сессий, только если SQLite исправна.
+      - name: Validate final game database
+        id: final_db_check
+        if: always() && hashFiles('citylife.db') != ''
+        shell: bash
+        run: |
+          python - <<'PY'
+          import sqlite3
+          db = sqlite3.connect("citylife.db")
+          result = db.execute("PRAGMA integrity_check").fetchone()[0]
+          db.close()
+          if result != "ok":
+              raise SystemExit(f"SQLite integrity check failed: {result}")
+          print("Final game database is valid.")
+          PY
+
+      - name: Save game database
+        if: steps.final_db_check.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: citylife.db
+          key: city-life-db-${{ github.run_id }}-${{ github.run_attempt }}
