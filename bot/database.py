@@ -310,7 +310,10 @@ async def collect_business(user_id: int) -> tuple[bool, int | str]:
             gross_rate = int(base_rate * (1 + (level - 1) * 0.5))
             upkeep_rate = max(1, int(gross_rate * 0.10))
             total += max(0, gross_rate - upkeep_rate) * hours
-            new_last = (datetime.fromisoformat(last) + timedelta(hours=hours)).isoformat(timespec="seconds")
+            if elapsed >= 24 * 3600:
+                new_last = now.isoformat(timespec="seconds")
+            else:
+                new_last = (datetime.fromisoformat(last) + timedelta(hours=hours)).isoformat(timespec="seconds")
             await db.execute("UPDATE player_businesses SET last_collect = ? WHERE user_id = ? AND business_key = ?", (new_last, user_id, key))
         if total <= 0:
             await db.rollback()
