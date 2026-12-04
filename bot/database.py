@@ -40,10 +40,42 @@ async def init_db() -> None:
             "business_rate": "INTEGER NOT NULL DEFAULT 0",
             "business_last_collect": "TEXT",
             "energy_restore_at": "TEXT",
+            "bio": "TEXT NOT NULL DEFAULT ''",
+            "status": "TEXT NOT NULL DEFAULT ''",
         }
         for name, definition in migrations.items():
             if name not in columns:
                 await db.execute(f"ALTER TABLE players ADD COLUMN {name} {definition}")
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS player_transfers (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                sender_id INTEGER NOT NULL,
+                receiver_id INTEGER NOT NULL,
+                amount INTEGER NOT NULL,
+                created_at TEXT NOT NULL
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS player_inventory (
+                user_id INTEGER NOT NULL,
+                item_key TEXT NOT NULL,
+                name TEXT NOT NULL,
+                quantity INTEGER NOT NULL DEFAULT 0,
+                equipped INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(user_id, item_key)
+            )
+        """)
+        await db.execute("""
+            CREATE TABLE IF NOT EXISTS market_listings (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                seller_id INTEGER NOT NULL,
+                item_key TEXT NOT NULL,
+                name TEXT NOT NULL,
+                quantity INTEGER NOT NULL,
+                price INTEGER NOT NULL,
+                created_at TEXT NOT NULL
+            )
+        """)
         await db.execute("""
             CREATE TABLE IF NOT EXISTS player_businesses (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -370,3 +402,181 @@ async def collect_business(user_id: int) -> tuple[bool, int | str]:
         await db.execute("UPDATE players SET balance = balance + ? WHERE user_id = ?", (total, user_id))
         await db.commit()
         return True, total
+
+
+CLOTHING_CATALOG = {
+    "cap": ("Городская кепка", 800),
+    "hoodie": ("Худи City Life", 1500),
+    "sneakers": ("Кроссовки", 1200),
+    "watch": ("Наручные часы", 2500),
+}
+
+
+async def transfer_money(sender_id: int, target: str, amount: int) -> tuple[bool, str]:
+    if amount <= 0 or amount > 1000000000:
+        return False, "Укажи корректную сумму."
+    lookup = target.strip().lstrip("@")
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("BEGIN IMMEDIATE")
+        if lookup.isdigit():
+            cur = await db.execute("SELECT user_id, first_name FROM players WHERE user_id = ?", (int(lookup),))
+        else:
+            cur = await db.execute("SELECT user_id, first_name FROM players WHERE lower(username) = lower(?)", (lookup,))
+        receiver = await cur.fetchone()
+        if not receiver:
+            await db.rollback()
+            return False, "Игрок не найден. Он должен хотя бы раз запустить бота."
+        receiver_id, receiver_name = receiver
+        if receiver_id == sender_id:
+            await db.rollback()
+            return False, "Нельзя переводить деньги самому себе."
+        cur = await db.execute("SELECT balance FROM players WHERE user_id = ?", (sender_id,))
+        sender = await cur.fetchone()
+        if not sender or sender[0] < amount:
+            await db.rollback()
+            return False, "Недостаточно наличных для перевода."
+        await db.execute("UPDATE players SET balance = balance - ? WHERE user_id = ?", (amount, sender_id))
+        await db.execute("UPDATE players SET balance = balance + ? WHERE user_id = ?", (amount, receiver_id))
+        await db.execute("INSERT INTO player_transfers(sender_id, receiver_id, amount, created_at) VALUES (?, ?, ?, ?)",
+                         (sender_id, receiver_id, amount, utc_now().isoformat(timespec="seconds")))
+        await db.commit()
+        return True, f"Переведено {amount:,} $ игроку {receiver_name}.".replace(",", " ")
+
+
+async def get_transfer_history(user_id: int, limit: int = 10) -> list[dict]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute("""
+            SELECT t.*, s.first_name AS sender_name, r.first_name AS receiver_name
+            FROM player_transfers t
+            LEFT JOIN players s ON s.user_id = t.sender_id
+            LEFT JOIN players r ON r.user_id = t.receiver_id
+            WHERE t.sender_id = ? OR t.receiver_id = ? ORDER BY t.id DESC LIMIT ?
+        """, (user_id, user_id, limit))
+        return [dict(row) for row in await cur.fetchall()]
+
+
+async def buy_clothing(user_id: int, item_key: str) -> tuple[bool, str]:
+    item = CLOTHING_CATALOG.get(item_key)
+    if not item:
+        return False, "Такого предмета нет в магазине."
+    name, price = item
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("BEGIN IMMEDIATE")
+        cur = await db.execute("SELECT balance FROM players WHERE user_id = ?", (user_id,))
+        player = await cur.fetchone()
+        if not player or player[0] < price:
+            await db.rollback()
+            return False, "Недостаточно наличных."
+        await db.execute("UPDATE players SET balance = balance - ? WHERE user_id = ?", (price, user_id))
+        await db.execute("""
+            INSERT INTO player_inventory(user_id, item_key, name, quantity, equipped)
+            VALUES (?, ?, ?, 1, 0)
+            ON CONFLICT(user_id, item_key) DO UPDATE SET quantity = quantity + 1
+        """, (user_id, item_key, name))
+        await db.commit()
+        return True, f"Куплено: {name}."
+
+
+async def get_inventory(user_id: int) -> list[dict]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute("SELECT * FROM player_inventory WHERE user_id = ? AND quantity > 0 ORDER BY name", (user_id,))
+        return [dict(row) for row in await cur.fetchall()]
+
+
+async def equip_clothing(user_id: int, item_key: str) -> tuple[bool, str]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("BEGIN IMMEDIATE")
+        cur = await db.execute("SELECT name, quantity FROM player_inventory WHERE user_id = ? AND item_key = ?", (user_id, item_key))
+        item = await cur.fetchone()
+        if not item or item[1] <= 0:
+            await db.rollback()
+            return False, "Этого предмета нет в инвентаре."
+        await db.execute("UPDATE player_inventory SET equipped = 0 WHERE user_id = ?", (user_id,))
+        await db.execute("UPDATE player_inventory SET equipped = 1 WHERE user_id = ? AND item_key = ?", (user_id, item_key))
+        await db.commit()
+        return True, f"Надето: {item[0]}."
+
+
+async def create_market_listing(user_id: int, item_key: str, quantity: int, price: int) -> tuple[bool, str]:
+    if quantity <= 0 or price <= 0 or quantity > 10000 or price > 1000000000:
+        return False, "Количество и цена должны быть положительными."
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("BEGIN IMMEDIATE")
+        cur = await db.execute("SELECT name, quantity FROM player_inventory WHERE user_id = ? AND item_key = ?", (user_id, item_key))
+        item = await cur.fetchone()
+        if not item or item[1] < quantity:
+            await db.rollback()
+            return False, "В инвентаре недостаточно предметов."
+        await db.execute("UPDATE player_inventory SET quantity = quantity - ? WHERE user_id = ? AND item_key = ?", (quantity, user_id, item_key))
+        await db.execute("DELETE FROM player_inventory WHERE user_id = ? AND item_key = ? AND quantity <= 0", (user_id, item_key))
+        await db.execute("INSERT INTO market_listings(seller_id, item_key, name, quantity, price, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                         (user_id, item_key, item[0], quantity, price, utc_now().isoformat(timespec="seconds")))
+        await db.commit()
+        return True, "Лот выставлен на рынок."
+
+
+async def get_market_listings(limit: int = 10) -> list[dict]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute("""
+            SELECT m.*, p.first_name AS seller_name FROM market_listings m
+            JOIN players p ON p.user_id = m.seller_id ORDER BY m.id DESC LIMIT ?
+        """, (limit,))
+        return [dict(row) for row in await cur.fetchall()]
+
+
+async def buy_market_listing(buyer_id: int, listing_id: int) -> tuple[bool, str]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("BEGIN IMMEDIATE")
+        cur = await db.execute("SELECT seller_id, item_key, name, quantity, price FROM market_listings WHERE id = ?", (listing_id,))
+        lot = await cur.fetchone()
+        if not lot:
+            await db.rollback()
+            return False, "Лот уже продан или удалён."
+        seller_id, item_key, name, quantity, price = lot
+        if seller_id == buyer_id:
+            await db.rollback()
+            return False, "Нельзя купить собственный лот."
+        cur = await db.execute("SELECT balance FROM players WHERE user_id = ?", (buyer_id,))
+        buyer = await cur.fetchone()
+        if not buyer or buyer[0] < price:
+            await db.rollback()
+            return False, "Недостаточно наличных."
+        await db.execute("UPDATE players SET balance = balance - ? WHERE user_id = ?", (price, buyer_id))
+        await db.execute("UPDATE players SET balance = balance + ? WHERE user_id = ?", (price, seller_id))
+        await db.execute("""
+            INSERT INTO player_inventory(user_id, item_key, name, quantity, equipped)
+            VALUES (?, ?, ?, ?, 0)
+            ON CONFLICT(user_id, item_key) DO UPDATE SET quantity = quantity + excluded.quantity
+        """, (buyer_id, item_key, name, quantity))
+        await db.execute("DELETE FROM market_listings WHERE id = ?", (listing_id,))
+        await db.commit()
+        return True, f"Куплено: {name} ×{quantity} за {price:,} $.".replace(",", " ")
+
+
+async def get_leaderboard(limit: int = 10) -> list[dict]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute("""
+            SELECT p.user_id, p.first_name, p.level, p.balance, p.bank_balance,
+                   p.balance + p.bank_balance
+                   + COALESCE((SELECT SUM(b.base_price * b.level) FROM player_businesses b WHERE b.user_id = p.user_id), 0)
+                   AS wealth
+            FROM players p ORDER BY wealth DESC, p.level DESC, p.user_id ASC LIMIT ?
+        """, (limit,))
+        return [dict(row) for row in await cur.fetchall()]
+
+
+async def update_profile_field(user_id: int, field: str, value: str) -> tuple[bool, str]:
+    limits = {"bio": 120, "status": 32}
+    if field not in limits:
+        return False, "Неизвестное поле."
+    value = value.strip()
+    if len(value) > limits[field]:
+        return False, f"Максимальная длина: {limits[field]} символов."
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute(f"UPDATE players SET {field} = ? WHERE user_id = ?", (value, user_id))
+        await db.commit()
+    return True, "Настройки профиля обновлены."
