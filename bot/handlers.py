@@ -27,7 +27,7 @@ def profile_text(p: dict) -> str:
         f"👔 Профессия: <b>{p['profession']}</b>\n"
         f"🏠 Жильё: <b>{p['apartment']}</b>\n"
         f"🚘 Транспорт: <b>{p['car']}</b>\n"
-        f"🏢 Бизнес: <b>{p['business'] or 'Нет'}</b>"
+        "🏢 Бизнес: <b>Смотри раздел «Бизнес»</b>"
     )
 
 
@@ -141,15 +141,15 @@ async def business(call: CallbackQuery):
             gross = int(item["base_rate"] * (1 + (item["level"] - 1) * 0.5))
             upkeep = max(1, int(gross * 0.10))
             lines.append(
-                f"• <b>{item['name']}</b> — уровень {item['level']}\\n"
-                f"  Доход: {money(gross)}/ч\\n"
-                f"  Содержание: {money(upkeep)}/ч\\n"
+                f"• <b>{item['name']}</b> — уровень {item['level']}\n"
+                f"  Доход: {money(gross)}/ч\n"
+                f"  Содержание: {money(upkeep)}/ч\n"
                 f"  Чистый доход: {money(gross - upkeep)}/ч"
             )
         lines.extend(["", "Сбор после полного часа, накопление максимум 24 часа."])
-        text = "\\n".join(lines)
+        text = "\n".join(lines)
     else:
-        text = "🏢 <b>Бизнес</b>\\n\\nПокупай несколько предприятий и развивай каждое отдельно."
+        text = "🏢 <b>Бизнес</b>\n\nПокупай несколько предприятий и развивай каждое отдельно."
     await call.message.edit_text(text, reply_markup=business_menu(owned))
     await call.answer()
 
