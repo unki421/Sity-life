@@ -109,7 +109,9 @@ async def bank(call: CallbackQuery):
         "🏦 <b>Городской банк</b>\n\n"
         f"💵 Наличные: <b>{money(p['balance'])}</b>\n"
         f"🏦 На счёте: <b>{money(p['bank_balance'])}</b>\n\n"
-        "Выбери сумму для внесения или снятия."
+        "Чтобы положить деньги, напиши:\n<code>банк положить 500</code>\n\n" +
+        "Чтобы снять деньги, напиши:\n<code>банк снять 200</code>\n\n" +
+        "Можно указать любую положительную сумму."
     )
     await call.message.edit_text(text, reply_markup=bank_menu())
     await call.answer()
@@ -367,3 +369,27 @@ async def history_command(message: Message):
         else:
             lines.append(f"Входящий ← {row['sender_name']}: {money(row['amount'])}")
     await message.answer("\n".join(lines))
+
+
+@router.message(F.text)
+async def bank_text_command(message: Message):
+    parts = (message.text or "").strip().split()
+    if len(parts) != 3 or parts[0].lower() not in {"банк", "bank"}:
+        return
+    actions = {
+        "положить": "deposit", "положи": "deposit", "внести": "deposit", "deposit": "deposit",
+        "снять": "withdraw", "вывести": "withdraw", "withdraw": "withdraw",
+    }
+    action = actions.get(parts[1].lower())
+    amount_text = parts[2].replace(",", "")
+    if action is None or not amount_text.isdigit():
+        await message.answer("Формат: <code>банк положить 500</code> или <code>банк снять 200</code>")
+        return
+    amount = int(amount_text)
+    if amount <= 0 or amount > 1000000000:
+        await message.answer("Укажи сумму от 1 до 1 000 000 000 $.")
+        return
+    ok, result = await bank_operation(message.from_user.id, action, amount)
+    p = await get_player(message.from_user.id)
+    suffix = (f"\\n\\n💵 Наличные: <b>{money(p['balance'])}</b>" + f"\\n🏦 В банке: <b>{money(p['bank_balance'])}</b>") if p else ""
+    await message.answer(("✅ " if ok else "❌ ") + result + suffix)
