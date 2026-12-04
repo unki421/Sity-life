@@ -8,6 +8,9 @@ def main_menu() -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text="🏦 Банк", callback_data="bank"), InlineKeyboardButton(text="🏢 Бизнес", callback_data="business")],
         [InlineKeyboardButton(text="👔 Профессии", callback_data="jobs")],
         [InlineKeyboardButton(text="🏠 Недвижимость", callback_data="homes"), InlineKeyboardButton(text="🚘 Транспорт", callback_data="cars")],
+        [InlineKeyboardButton(text="👕 Одежда", callback_data="clothes"), InlineKeyboardButton(text="🎒 Инвентарь", callback_data="inventory")],
+        [InlineKeyboardButton(text="🛒 Рынок", callback_data="market")],
+        [InlineKeyboardButton(text="🏆 Рейтинг", callback_data="leaderboard")],
         [InlineKeyboardButton(text="🕹 Мини-игры", callback_data="arcade")],
         [InlineKeyboardButton(text="ℹ️ Помощь", callback_data="help")],
     ])
@@ -73,5 +76,27 @@ def business_menu(owned: list[dict] | None = None) -> InlineKeyboardMarkup:
         label = f"⬆️ {item['name']} ур. {level} → {level + 1} ({price:,} $)".replace(",", " ")
         rows.append([InlineKeyboardButton(text=label, callback_data=f"bizupgrade:{item['business_key']}")])
     rows.append([InlineKeyboardButton(text="💵 Собрать доход со всех", callback_data="bizcollect")])
+    rows.append([InlineKeyboardButton(text="⬅️ Главное меню", callback_data="menu")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+
+def clothes_menu() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🧢 Кепка — 800 $", callback_data="clothbuy:cap")],
+        [InlineKeyboardButton(text="🧥 Худи — 1 500 $", callback_data="clothbuy:hoodie")],
+        [InlineKeyboardButton(text="👟 Кроссовки — 1 200 $", callback_data="clothbuy:sneakers")],
+        [InlineKeyboardButton(text="⌚ Часы — 2 500 $", callback_data="clothbuy:watch")],
+        [InlineKeyboardButton(text="🎒 Инвентарь", callback_data="inventory")],
+        [InlineKeyboardButton(text="⬅️ Главное меню", callback_data="menu")],
+    ])
+
+
+def inventory_menu(items: list[dict] | None = None) -> InlineKeyboardMarkup:
+    rows = []
+    for item in items or []:
+        if not item["equipped"]:
+            rows.append([InlineKeyboardButton(text=f"Надеть: {item['name']}", callback_data=f"equip:{item['item_key']}")])
+    rows.append([InlineKeyboardButton(text="👕 Магазин одежды", callback_data="clothes")])
     rows.append([InlineKeyboardButton(text="⬅️ Главное меню", callback_data="menu")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
