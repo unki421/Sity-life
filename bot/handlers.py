@@ -1,30 +1,43 @@
 from aiogram import Router, F
 from aiogram.filters import CommandStart, Command
 from aiogram.types import Message, CallbackQuery
-from .database import get_or_create_player, get_player, claim_work, claim_daily, buy_item
-from .keyboards import main_menu, back_menu, shop_menu
+from .database import (
+    get_or_create_player, get_player, claim_work, claim_daily, buy_item,
+    choose_profession, bank_operation, buy_business, collect_business,
+)
+from .keyboards import (
+    main_menu, back_menu, shop_menu, bank_menu, jobs_menu, business_menu,
+)
 
 router = Router()
 
 
+def money(value: int) -> str:
+    return f"{value:,}".replace(",", " ") + " $"
+
+
 def profile_text(p: dict) -> str:
-    name = p.get("first_name") or "Player"
     return (
-        f"👤 <b>{name}</b>\n\n"
-        f"💰 Баланс: <b>{p['balance']:,} $</b>\n"
+        f"👤 <b>{p.get('first_name') or 'Player'}</b>\n\n"
+        f"💵 Наличные: <b>{money(p['balance'])}</b>\n"
+        f"🏦 В банке: <b>{money(p['bank_balance'])}</b>\n"
         f"⭐ Уровень: <b>{p['level']}</b>\n"
         f"✨ Опыт: <b>{p['xp']}</b>\n"
         f"⚡ Энергия: <b>{p['energy']}/100</b>\n"
+        f"👔 Профессия: <b>{p['profession']}</b>\n"
         f"🏠 Жильё: <b>{p['apartment']}</b>\n"
-        f"🚘 Транспорт: <b>{p['car']}</b>"
-    ).replace(",", " ")
+        f"🚘 Транспорт: <b>{p['car']}</b>\n"
+        f"🏢 Бизнес: <b>{p['business'] or 'Нет'}</b>"
+    )
 
 
 @router.message(CommandStart())
 async def start(message: Message):
     await get_or_create_player(message.from_user)
     await message.answer(
-        "🏙 <b>CITY LIFE</b>\nДобро пожаловать в виртуальный город!\n\nЗарабатывай, развивай персонажа, покупай жильё и транспорт.\n\nВыбери действие:",
+        "🏙 <b>CITY LIFE</b>\nДобро пожаловать в виртуальный город!\n\n"
+        "Работай, развивай профессию, копи деньги в банке и открывай собственный бизнес.\n\n"
+        "Выбери действие:",
         reply_markup=main_menu(),
     )
 
@@ -55,7 +68,7 @@ async def profile(call: CallbackQuery):
 async def work(call: CallbackQuery):
     ok, result = await claim_work(call.from_user.id)
     if ok:
-        text = f"💼 Смена завершена!\n\nТы получил <b>{result} $</b> и 25 опыта.\nПотрачено 10 энергии."
+        text = f"💼 Смена завершена!\n\nПолучено: <b>{money(result)}</b>\n⭐ Опыт: +25\n⚡ Энергия: -10"
     else:
         text = f"💼 <b>Работа</b>\n\n{result}"
     await call.message.edit_text(text, reply_markup=back_menu())
@@ -65,7 +78,93 @@ async def work(call: CallbackQuery):
 @router.callback_query(F.data == "daily")
 async def daily(call: CallbackQuery):
     ok, result = await claim_daily(call.from_user.id)
-    text = f"🎁 Ежедневная награда: <b>+{result} $</b>" if ok else f"🎁 {result}"
+    text = f"🎁 Ежедневная награда: <b>+{money(result)}</b>" if ok else f"🎁 {result}"
+    await call.message.edit_text(text, reply_markup=back_menu())
+    await call.answer()
+
+
+@router.callback_query(F.data == "bank")
+async def bank(call: CallbackQuery):
+    p = await get_player(call.from_user.id)
+    if not p:
+        await call.answer("Сначала отправь /start", show_alert=True)
+        return
+    text = (
+        "🏦 <b>Городской банк</b>\n\n"
+        f"💵 Наличные: <b>{money(p['balance'])}</b>\n"
+        f"🏦 На счёте: <b>{money(p['bank_balance'])}</b>\n\n"
+        "Выбери сумму для внесения или снятия."
+    )
+    await call.message.edit_text(text, reply_markup=bank_menu())
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("bank:"))
+async def bank_action(call: CallbackQuery):
+    _, action, raw_amount = call.data.split(":")
+    ok, result = await bank_operation(call.from_user.id, action, int(raw_amount))
+    p = await get_player(call.from_user.id)
+    suffix = f"\n\nНаличные: <b>{money(p['balance'])}</b>\nВ банке: <b>{money(p['bank_balance'])}</b>" if p else ""
+    await call.message.edit_text(("✅ " if ok else "❌ ") + result + suffix, reply_markup=bank_menu())
+    await call.answer()
+
+
+@router.callback_query(F.data == "jobs")
+async def jobs(call: CallbackQuery):
+    p = await get_player(call.from_user.id)
+    current = p["profession"] if p else "Безработный"
+    await call.message.edit_text(
+        f"👔 <b>Центр занятости</b>\n\nТекущая профессия: <b>{current}</b>\n"
+        "Выбери профессию. Она определяет выплату за рабочую смену:",
+        reply_markup=jobs_menu(),
+    )
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("job:"))
+async def job_select(call: CallbackQuery):
+    profession = call.data.split(":", 1)[1]
+    ok, result = await choose_profession(call.from_user.id, profession)
+    await call.message.edit_text(("✅ " if ok else "ℹ️ ") + result, reply_markup=back_menu())
+    await call.answer()
+
+
+@router.callback_query(F.data == "business")
+async def business(call: CallbackQuery):
+    p = await get_player(call.from_user.id)
+    if not p:
+        await call.answer("Сначала отправь /start", show_alert=True)
+        return
+    if p["business"]:
+        last = p["business_last_collect"] or "—"
+        text = (
+            f"🏢 <b>Твой бизнес: {p['business']}</b>\n\n"
+            f"Доход: <b>{money(p['business_rate'])} в час</b>\n"
+            f"Последний сбор: <code>{last}</code>\n\n"
+            "Доход копится до 24 часов. Нажми «Собрать доход»."
+        )
+    else:
+        text = (
+            "🏢 <b>Покупка бизнеса</b>\n\n"
+            "Бизнес приносит виртуальный доход каждый час. Доход можно накопить максимум за 24 часа.\n"
+            "Одновременно можно владеть одним предприятием."
+        )
+    await call.message.edit_text(text, reply_markup=business_menu())
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("bizbuy:"))
+async def business_buy(call: CallbackQuery):
+    _, name, raw_price, raw_rate = call.data.split(":")
+    ok, result = await buy_business(call.from_user.id, name, int(raw_price), int(raw_rate))
+    await call.message.edit_text(("✅ " if ok else "❌ ") + result, reply_markup=back_menu())
+    await call.answer()
+
+
+@router.callback_query(F.data == "bizcollect")
+async def business_collect(call: CallbackQuery):
+    ok, result = await collect_business(call.from_user.id)
+    text = f"💵 Собрано: <b>{money(result)}</b>" if ok else f"🏢 {result}"
     await call.message.edit_text(text, reply_markup=back_menu())
     await call.answer()
 
@@ -87,7 +186,7 @@ async def buy(call: CallbackQuery):
     _, field, item, raw_price = call.data.split(":", 3)
     ok, result = await buy_item(call.from_user.id, item, int(raw_price), field)
     p = await get_player(call.from_user.id)
-    suffix = f"\n\nТекущий баланс: <b>{p['balance']:,} $</b>".replace(",", " ") if p else ""
+    suffix = f"\n\nТекущий баланс: <b>{money(p['balance'])}</b>" if p else ""
     await call.message.edit_text(("✅ " if ok else "❌ ") + result + suffix, reply_markup=back_menu())
     await call.answer()
 
@@ -95,7 +194,9 @@ async def buy(call: CallbackQuery):
 @router.callback_query(F.data == "arcade")
 async def arcade(call: CallbackQuery):
     await call.message.edit_text(
-        "🕹 <b>Городская аркада</b>\n\nЗдесь будут викторины, задания на реакцию и соревнования за фиксированные награды. Вход бесплатный: без ставок и потери игровой валюты.",
+        "🕹 <b>Городская аркада</b>\n\n"
+        "Здесь будут викторины, задания на реакцию и соревнования за фиксированные награды. "
+        "Вход бесплатный: без ставок и потери игровой валюты.",
         reply_markup=back_menu(),
     )
     await call.answer()
@@ -104,7 +205,11 @@ async def arcade(call: CallbackQuery):
 @router.callback_query(F.data == "help")
 async def help_callback(call: CallbackQuery):
     await call.message.edit_text(
-        "ℹ️ <b>Как играть</b>\n\n/start — создать персонажа и открыть меню\n/menu — открыть меню\n\nРабота доступна раз в час. Ежедневная награда — раз в сутки. Покупки списывают игровую валюту только после проверки баланса.",
+        "ℹ️ <b>Как играть</b>\n\n"
+        "/start — создать персонажа и открыть меню\n"
+        "/menu — открыть меню\n\n"
+        "Работа доступна раз в час и расходует 10 энергии. Ежедневная награда — раз в сутки. "
+        "Банк хранит отдельный баланс. Бизнес копит доход максимум за 24 часа.",
         reply_markup=back_menu(),
     )
     await call.answer()
