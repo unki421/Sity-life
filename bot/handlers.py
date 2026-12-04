@@ -1,6 +1,7 @@
 from aiogram import Router, F
 from aiogram.filters import CommandStart, Command
 from aiogram.types import Message, CallbackQuery
+from html import escape
 from .database import (
     get_or_create_player, get_player, claim_work, claim_daily, buy_item,
     choose_profession, bank_operation, buy_business, collect_business, get_businesses, upgrade_business, transfer_money, get_transfer_history, buy_clothing, get_inventory, equip_clothing, create_market_listing, get_market_listings, buy_market_listing, get_leaderboard, update_profile_field,
@@ -18,9 +19,9 @@ def money(value: int) -> str:
 
 def profile_text(p: dict) -> str:
     return (
-        f"👤 <b>{p.get('first_name') or 'Player'}</b>\n"
-        + (f"💬 {p.get('status')}\n" if p.get("status") else "")
-        + (f"📝 {p.get('bio')}\n" if p.get("bio") else "")
+        f"👤 <b>{escape(p.get('first_name') or 'Player')}</b>\n"
+        + (f"💬 {escape(p.get('status'))}\n" if p.get("status") else "")
+        + (f"📝 {escape(p.get('bio'))}\n" if p.get("bio") else "")
         + "\n"
         f"💵 Наличные: <b>{money(p['balance'])}</b>\n"
         f"🏦 В банке: <b>{money(p['bank_balance'])}</b>\n"
@@ -228,7 +229,13 @@ async def help_callback(call: CallbackQuery):
         "/start — создать персонажа и открыть меню\n"
         "/menu — открыть меню\n\n"
         "Каждая смена расходует 10 энергии. После полного истощения энергия восстанавливается до 100 за 25 минут. Ежедневная награда — раз в сутки. "
-        "Банк хранит отдельный баланс. Бизнес копит доход максимум за 24 часа.",
+        "Банк хранит отдельный баланс. Бизнес копит доход максимум за 24 часа.\n\n"
+        "/pay @username сумма — перевод игроку\n"
+        "/history — история переводов\n"
+        "/sell ключ количество цена — выставить предмет\n"
+        "/buy номер_лота — купить предмет\n"
+        "/bio текст — описание профиля\n"
+        "/status текст — статус профиля",
         reply_markup=back_menu(),
     )
     await call.answer()
@@ -236,7 +243,7 @@ async def help_callback(call: CallbackQuery):
 
 @router.callback_query(F.data == "clothes")
 async def clothes(call: CallbackQuery):
-    await call.message.edit_text("👕 <b>Магазин одежды</b>\\nПокупай косметические предметы за игровую валюту.", reply_markup=clothes_menu())
+    await call.message.edit_text("👕 <b>Магазин одежды</b>\nПокупай косметические предметы за игровую валюту.", reply_markup=clothes_menu())
     await call.answer()
 
 
@@ -252,13 +259,13 @@ async def clothes_buy(call: CallbackQuery):
 async def inventory(call: CallbackQuery):
     items = await get_inventory(call.from_user.id)
     if not items:
-        text = "🎒 <b>Инвентарь пуст</b>\\nЗагляни в магазин одежды."
+        text = "🎒 <b>Инвентарь пуст</b>\nЗагляни в магазин одежды."
     else:
         lines = ["🎒 <b>Твой инвентарь</b>", ""]
         for item in items:
             mark = " (надето)" if item["equipped"] else ""
             lines.append(f"• {item['name']} ×{item['quantity']}{mark}")
-        text = "\\n".join(lines)
+        text = "\n".join(lines)
     await call.message.edit_text(text, reply_markup=inventory_menu(items))
     await call.answer()
 
@@ -282,7 +289,7 @@ async def market(call: CallbackQuery):
     else:
         lines.append("Пока нет активных лотов.")
     lines.extend(["", "Команды:", "/sell предмет количество цена — выставить предмет", "/buy номер_лота — купить лот", "/pay @username сумма — перевод"])
-    await call.message.edit_text("\\n".join(lines), reply_markup=back_menu())
+    await call.message.edit_text("\n".join(lines), reply_markup=back_menu())
     await call.answer()
 
 
@@ -294,7 +301,7 @@ async def leaderboard(call: CallbackQuery):
         lines.append(f"{index}. {row['first_name']} — {money(row['wealth'])} | ур. {row['level']}")
     if not rows:
         lines.append("Пока игроков нет.")
-    await call.message.edit_text("\\n".join(lines), reply_markup=back_menu())
+    await call.message.edit_text("\n".join(lines), reply_markup=back_menu())
     await call.answer()
 
 
@@ -312,7 +319,7 @@ async def pay_command(message: Message):
 async def sell_command(message: Message):
     parts = (message.text or "").split()
     if len(parts) != 4 or not parts[2].isdigit() or not parts[3].isdigit():
-        await message.answer("Формат: /sell предмет количество цена\\nПример: /sell hoodie 1 900")
+        await message.answer("Формат: /sell предмет количество цена\nПример: /sell hoodie 1 900")
         return
     ok, result = await create_market_listing(message.from_user.id, parts[1].lower(), int(parts[2]), int(parts[3]))
     await message.answer(("✅ " if ok else "❌ ") + result)
@@ -354,4 +361,4 @@ async def history_command(message: Message):
             lines.append(f"Исходящий → {row['receiver_name']}: {money(row['amount'])}")
         else:
             lines.append(f"Входящий ← {row['sender_name']}: {money(row['amount'])}")
-    await message.answer("\\n".join(lines))
+    await message.answer("\n".join(lines))
