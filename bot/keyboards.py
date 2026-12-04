@@ -55,11 +55,23 @@ def jobs_menu() -> InlineKeyboardMarkup:
     ])
 
 
-def business_menu() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="☕ Кофейня — 5 000 $", callback_data="bizbuy:Кофейня:5000:30")],
-        [InlineKeyboardButton(text="🏪 Магазин — 15 000 $", callback_data="bizbuy:Магазин:15000:100")],
-        [InlineKeyboardButton(text="🏭 Завод — 50 000 $", callback_data="bizbuy:Завод:50000:300")],
-        [InlineKeyboardButton(text="💵 Собрать доход", callback_data="bizcollect")],
-        [InlineKeyboardButton(text="⬅️ Главное меню", callback_data="menu")],
-    ])
+def business_menu(owned: list[dict] | None = None) -> InlineKeyboardMarkup:
+    owned = owned or []
+    owned_keys = {item["business_key"] for item in owned}
+    rows = []
+    catalog = [
+        ("coffee", "☕ Кофейня — 5 000 $"),
+        ("shop", "🏪 Магазин — 15 000 $"),
+        ("factory", "🏭 Завод — 50 000 $"),
+    ]
+    for key, label in catalog:
+        if key not in owned_keys:
+            rows.append([InlineKeyboardButton(text=label, callback_data=f"bizbuy:{key}")])
+    for item in owned:
+        level = item["level"]
+        price = item["base_price"] * level
+        label = f"⬆️ {item['name']} ур. {level} → {level + 1} ({price:,} $)".replace(",", " ")
+        rows.append([InlineKeyboardButton(text=label, callback_data=f"bizupgrade:{item['business_key']}")])
+    rows.append([InlineKeyboardButton(text="💵 Собрать доход со всех", callback_data="bizcollect")])
+    rows.append([InlineKeyboardButton(text="⬅️ Главное меню", callback_data="menu")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
