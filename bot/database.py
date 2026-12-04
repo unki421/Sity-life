@@ -42,10 +42,16 @@ async def init_db() -> None:
             "energy_restore_at": "TEXT",
             "bio": "TEXT NOT NULL DEFAULT ''",
             "status": "TEXT NOT NULL DEFAULT ''",
+            "apartment_level": "INTEGER NOT NULL DEFAULT 1",
+            "apartment_last_collect": "TEXT",
         }
         for name, definition in migrations.items():
             if name not in columns:
                 await db.execute(f"ALTER TABLE players ADD COLUMN {name} {definition}")
+        await db.execute(
+            "UPDATE players SET apartment_last_collect = ? WHERE apartment != 'Комната' AND apartment_last_collect IS NULL",
+            (utc_now().isoformat(timespec="seconds"),),
+        )
         await db.execute("""
             CREATE TABLE IF NOT EXISTS player_transfers (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -238,10 +244,16 @@ async def buy_item(user_id: int, item: str, price: int, field: str) -> tuple[boo
         if player[field] == item:
             await db.rollback()
             return False, "У тебя уже есть этот предмет."
-        await db.execute(
-            f"UPDATE players SET balance = balance - ?, {field} = ? WHERE user_id = ?",
-            (price, item, user_id),
-        )
+        if field == "apartment":
+            await db.execute(
+                "UPDATE players SET balance = balance - ?, apartment = ?, apartment_level = 1, apartment_last_collect = ? WHERE user_id = ?",
+                (price, item, utc_now().isoformat(timespec="seconds"), user_id),
+            )
+        else:
+            await db.execute(
+                f"UPDATE players SET balance = balance - ?, {field} = ? WHERE user_id = ?",
+                (price, item, user_id),
+            )
         await db.commit()
         return True, f"Покупка завершена: {item}."
 
@@ -581,3 +593,85 @@ async def update_profile_field(user_id: int, field: str, value: str) -> tuple[bo
         await db.execute(f"UPDATE players SET {field} = ? WHERE user_id = ?", (value, user_id))
         await db.commit()
     return True, "Настройки профиля обновлены."
+
+
+PROPERTY_CATALOG = {
+    "Студия": {"price": 2000, "rent": 20},
+    "Квартира": {"price": 8000, "rent": 80},
+    "Пентхаус": {"price": 30000, "rent": 300},
+}
+
+
+async def get_property_info(user_id: int) -> dict | None:
+    async with aiosqlite.connect(DB_PATH) as db:
+        db.row_factory = aiosqlite.Row
+        cur = await db.execute("SELECT apartment, apartment_level, apartment_last_collect FROM players WHERE user_id = ?", (user_id,))
+        row = await cur.fetchone()
+        if not row or row["apartment"] == "Комната":
+            return None
+        catalog = PROPERTY_CATALOG.get(row["apartment"])
+        if not catalog:
+            return None
+        level = max(1, int(row["apartment_level"] or 1))
+        hourly = int(catalog["rent"] * (1 + (level - 1) * 0.25))
+        last = row["apartment_last_collect"] or utc_now().isoformat(timespec="seconds")
+        elapsed = max(0, int((utc_now() - datetime.fromisoformat(last)).total_seconds()))
+        hours = min(24, elapsed // 3600)
+        return {
+            "name": row["apartment"], "level": level,
+            "next_upgrade_price": catalog["price"] * level,
+            "hourly_rent": hourly, "pending_rent": hourly * hours,
+        }
+
+
+async def upgrade_property(user_id: int) -> tuple[bool, str]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("BEGIN IMMEDIATE")
+        cur = await db.execute("SELECT balance, apartment, apartment_level FROM players WHERE user_id = ?", (user_id,))
+        p = await cur.fetchone()
+        if not p or p[1] == "Комната":
+            await db.rollback()
+            return False, "Сначала купи недвижимость."
+        catalog = PROPERTY_CATALOG.get(p[1])
+        if not catalog:
+            await db.rollback()
+            return False, "Неизвестный тип недвижимости."
+        level = max(1, int(p[2] or 1))
+        if level >= 10:
+            await db.rollback()
+            return False, "Достигнут максимальный уровень недвижимости (10)."
+        price = catalog["price"] * level
+        if p[0] < price:
+            await db.rollback()
+            return False, f"Для улучшения нужно {price:,} $.".replace(",", " ")
+        await db.execute("UPDATE players SET balance = balance - ?, apartment_level = apartment_level + 1 WHERE user_id = ?", (price, user_id))
+        await db.commit()
+        return True, f"Недвижимость улучшена до {level + 1} уровня."
+
+
+async def collect_property_rent(user_id: int) -> tuple[bool, int | str]:
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.execute("BEGIN IMMEDIATE")
+        cur = await db.execute("SELECT apartment, apartment_level, apartment_last_collect FROM players WHERE user_id = ?", (user_id,))
+        p = await cur.fetchone()
+        if not p or p[0] == "Комната":
+            await db.rollback()
+            return False, "У тебя пока нет собственной недвижимости."
+        catalog = PROPERTY_CATALOG.get(p[0])
+        if not catalog:
+            await db.rollback()
+            return False, "Неизвестный тип недвижимости."
+        last = p[2] or utc_now().isoformat(timespec="seconds")
+        now = utc_now()
+        elapsed = max(0, int((now - datetime.fromisoformat(last)).total_seconds()))
+        hours = min(24, elapsed // 3600)
+        if hours < 1:
+            await db.rollback()
+            return False, "Аренда накопится после полного часа."
+        level = max(1, int(p[1] or 1))
+        hourly = int(catalog["rent"] * (1 + (level - 1) * 0.25))
+        amount = hourly * hours
+        new_last = (datetime.fromisoformat(last) + timedelta(hours=hours)).isoformat(timespec="seconds")
+        await db.execute("UPDATE players SET balance = balance + ?, apartment_last_collect = ? WHERE user_id = ?", (amount, new_last, user_id))
+        await db.commit()
+        return True, amount
