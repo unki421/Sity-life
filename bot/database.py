@@ -286,10 +286,24 @@ async def upgrade_business(user_id: int, key: str) -> tuple[bool, str]:
         if not player or player[0] < price:
             await db.rollback()
             return False, f"Для улучшения нужно {price:,} $.".replace(",", " ")
-        await db.execute("UPDATE players SET balance = balance - ? WHERE user_id = ?", (price, user_id))
-        await db.execute("UPDATE player_businesses SET level = level + 1 WHERE user_id = ? AND business_key = ?", (user_id, key))
+        cur = await db.execute("SELECT base_rate, last_collect FROM player_businesses WHERE user_id = ? AND business_key = ?", (user_id, key))
+        base_rate, last = await cur.fetchone()
+        now = utc_now()
+        elapsed = max(0, int((now - datetime.fromisoformat(last)).total_seconds()))
+        hours = min(24, elapsed // 3600)
+        gross_rate = int(base_rate * (1 + (level - 1) * 0.5))
+        upkeep_rate = max(1, int(gross_rate * 0.10))
+        pending_income = max(0, gross_rate - upkeep_rate) * hours
+        await db.execute(
+            "UPDATE players SET balance = balance - ? + ? WHERE user_id = ?",
+            (price, pending_income, user_id),
+        )
+        await db.execute(
+            "UPDATE player_businesses SET level = level + 1, last_collect = ? WHERE user_id = ? AND business_key = ?",
+            (now.isoformat(timespec="seconds"), user_id, key),
+        )
         await db.commit()
-        return True, f"«{name}» улучшен до {level + 1} уровня!"
+        return True, f"«{name}» улучшен до {level + 1} уровня. Накопленный доход до улучшения: {pending_income:,} $.".replace(",", " ")
 
 
 async def collect_business(user_id: int) -> tuple[bool, int | str]:
