@@ -1,8 +1,8 @@
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
 
-def main_menu() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[
+def main_menu(has_property: bool = False) -> InlineKeyboardMarkup:
+    rows = [
         [InlineKeyboardButton(text="👤 Профиль", callback_data="profile"), InlineKeyboardButton(text="💼 Работа", callback_data="work")],
         [InlineKeyboardButton(text="🎁 Ежедневная награда", callback_data="daily")],
         [InlineKeyboardButton(text="🏦 Банк", callback_data="bank"), InlineKeyboardButton(text="🏢 Бизнес", callback_data="business")],
@@ -13,7 +13,10 @@ def main_menu() -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text="🏆 Рейтинг", callback_data="leaderboard")],
         [InlineKeyboardButton(text="🕹 Мини-игры", callback_data="arcade")],
         [InlineKeyboardButton(text="ℹ️ Помощь", callback_data="help")],
-    ])
+    ]
+    if has_property:
+        rows.insert(5, [InlineKeyboardButton(text="🏠 Моя недвижимость", callback_data="property")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def back_menu() -> InlineKeyboardMarkup:
@@ -95,3 +98,12 @@ def inventory_menu(items: list[dict] | None = None) -> InlineKeyboardMarkup:
     rows.append([InlineKeyboardButton(text="👕 Магазин одежды", callback_data="clothes")])
     rows.append([InlineKeyboardButton(text="⬅️ Главное меню", callback_data="menu")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+
+def property_menu(info: dict) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=f"⬆️ Улучшить до ур. {info['level'] + 1} — {info['next_upgrade_price']:,} $".replace(",", " "), callback_data="property:upgrade")],
+        [InlineKeyboardButton(text="💵 Собрать аренду", callback_data="property:collect")],
+        [InlineKeyboardButton(text="⬅️ Главное меню", callback_data="menu")],
+    ])
